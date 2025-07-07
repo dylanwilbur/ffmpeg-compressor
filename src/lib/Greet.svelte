@@ -7,7 +7,7 @@
 
   async function greet() {
     try {
-      greetMsg = await invoke("greet", { name });
+      greetMsg = await invoke("ffmpeg_version");
     } catch (e) {
       console.error("error");
       error = e.message;

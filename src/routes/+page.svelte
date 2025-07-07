@@ -1,16 +1,35 @@
 <script>
   import { invoke } from "@tauri-apps/api/core";
+  import { onMount } from "svelte";
 
   let selectedFile = null;
   let selectedResolution = "720p";
   let isCompressing = false;
   let isDragOver = false;
+  let ffmpegVersion = "Loading...";
 
   const resolutions = [
     { value: "480p", label: "480p (SD)" },
     { value: "720p", label: "720p (HD)" },
     { value: "1080p", label: "1080p (Full HD)" },
   ];
+
+  async function getFfmpegVersion() {
+    try {
+      console.log("Getting FFmpeg version");
+      const version = await invoke("ffmpeg_version");
+      console.log("FFmpeg version:", version);
+      // Extract just the first line which has the main version info
+      ffmpegVersion = version.split("\n")[0] || version;
+    } catch (error) {
+      console.error("Failed to get FFmpeg version:", error);
+      ffmpegVersion = error;
+    }
+  }
+
+  onMount(() => {
+    getFfmpegVersion();
+  });
 
   function handleDragOver(event) {
     event.preventDefault();
@@ -49,6 +68,7 @@
         filePath: selectedFile.path,
         resolution: selectedResolution,
       });
+      true;
     } catch (error) {
       console.error("Compression failed:", error);
     } finally {
@@ -58,6 +78,10 @@
 </script>
 
 <main class="container">
+  <div class="ffmpeg-version">
+    {ffmpegVersion}
+  </div>
+
   <div class="app-content">
     <h1 class="title">Compressasaurus</h1>
 
@@ -172,6 +196,25 @@
     align-items: center;
     justify-content: center;
     padding: 2rem;
+    position: relative;
+  }
+
+  .ffmpeg-version {
+    position: absolute;
+    top: 1rem;
+    left: 1rem;
+    background: rgba(30, 41, 59, 0.8);
+    backdrop-filter: blur(10px);
+    border: 1px solid #475569;
+    border-radius: 0.5rem;
+    padding: 0.5rem 1rem;
+    font-size: 0.875rem;
+    color: #94a3b8;
+    font-family: "Courier New", monospace;
+    max-width: 300px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .app-content {
@@ -365,6 +408,14 @@
   @media (max-width: 640px) {
     .container {
       padding: 1rem;
+    }
+
+    .ffmpeg-version {
+      top: 0.5rem;
+      left: 0.5rem;
+      font-size: 0.75rem;
+      max-width: 200px;
+      padding: 0.375rem 0.75rem;
     }
 
     .title {

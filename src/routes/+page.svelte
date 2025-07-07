@@ -1,12 +1,14 @@
-<script>
+<script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
+  import { open } from "@tauri-apps/plugin-dialog";
+  import { join } from "@tauri-apps/api/path";
 
-  let selectedFile = null;
+  let selectedFilePath: string | null = null;
+  let selectedFileName: string | null = null;
   let selectedResolution = "720p";
   let isCompressing = false;
-  let isDragOver = false;
-  let ffmpegVersion = "Loading...";
+  let ffmpegVersion: string = "Loading...";
 
   const resolutions = [
     { value: "480p", label: "480p (SD)" },
@@ -20,7 +22,7 @@
       const version = await invoke("ffmpeg_version");
       console.log("FFmpeg version:", version);
       // Extract just the first line which has the main version info
-      ffmpegVersion = version.split("\n")[0] || version;
+      ffmpegVersion = String(version).split("\n")[0] || String(version);
     } catch (error) {
       console.error("Failed to get FFmpeg version:", error);
       ffmpegVersion = error;
@@ -31,44 +33,42 @@
     getFfmpegVersion();
   });
 
-  function handleDragOver(event) {
-    event.preventDefault();
-    isDragOver = true;
-  }
+  async function chooseFile() {
+    const picked = await open({
+      directory: false,
+      multiple: false,
+      filters: [
+        { name: "Video", extensions: ["mov", "mp4", "mkv", "avi", "webm"] },
+      ],
+    });
 
-  function handleDragLeave(event) {
-    event.preventDefault();
-    isDragOver = false;
-  }
-
-  function handleDrop(event) {
-    event.preventDefault();
-    isDragOver = false;
-
-    const files = event.dataTransfer.files;
-    if (files.length > 0) {
-      selectedFile = files[0];
-    }
-  }
-
-  function handleFileSelect(event) {
-    const files = event.target.files;
-    if (files.length > 0) {
-      selectedFile = files[0];
+    if (picked && !Array.isArray(picked)) {
+      selectedFilePath = picked;
+      selectedFileName = picked.split(/[/\\]/).pop() || picked;
     }
   }
 
   async function compressVideo() {
-    if (!selectedFile) return;
+    if (!selectedFilePath) return;
+
+    // Prompt the user for an output directory using the native picker
+    const outputDir = await open({ directory: true, multiple: false });
+    if (!outputDir || Array.isArray(outputDir)) return;
 
     isCompressing = true;
     try {
-      // TODO: Implement video compression via Tauri backend
-      await invoke("compress_video", {
-        filePath: selectedFile.path,
-        resolution: selectedResolution,
+      const outputFileName = (selectedFileName || "output").replace(
+        /\.[^/.]+$/,
+        "_compressed.mp4"
+      );
+      const outputPath = await join(outputDir, outputFileName);
+      console.log("Output path:", outputPath);
+      console.log("Selected file:", selectedFilePath);
+
+      await invoke("ffmpeg_compress", {
+        inputPath: selectedFilePath,
+        outputPath: outputPath,
       });
-      true;
     } catch (error) {
       console.error("Compression failed:", error);
     } finally {
@@ -86,66 +86,13 @@
     <h1 class="title">Compressasaurus</h1>
 
     <div class="upload-section">
-      <div
-        class="drop-zone {isDragOver ? 'drag-over' : ''} {selectedFile
-          ? 'has-file'
-          : ''}"
-        on:dragover={handleDragOver}
-        on:dragleave={handleDragLeave}
-        on:drop={handleDrop}
-        role="button"
-        tabindex="0"
-      >
-        {#if selectedFile}
-          <div class="file-info">
-            <svg
-              width="48"
-              height="48"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path
-                d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"
-              />
-              <polyline points="14,2 14,8 20,8" />
-              <line x1="16" y1="13" x2="8" y2="13" />
-              <line x1="16" y1="17" x2="8" y2="17" />
-              <polyline points="10,9 9,9 8,9" />
-            </svg>
-            <p class="file-name">{selectedFile.name}</p>
-            <p class="file-size">
-              {(selectedFile.size / 1024 / 1024).toFixed(2)} MB
-            </p>
-          </div>
+      <button class="file-button" on:click={chooseFile}>
+        {#if selectedFileName}
+          {selectedFileName}
         {:else}
-          <div class="drop-prompt">
-            <svg
-              width="48"
-              height="48"
-              viewBox="0 0 24 24"
-              fill="none"
-              stroke="currentColor"
-              stroke-width="2"
-            >
-              <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4" />
-              <polyline points="7,10 12,15 17,10" />
-              <line x1="12" y1="15" x2="12" y2="3" />
-            </svg>
-            <p>Drag & drop your video file here</p>
-            <p class="or-text">or</p>
-            <label class="file-button">
-              Choose File
-              <input
-                type="file"
-                accept="video/*"
-                on:change={handleFileSelect}
-              />
-            </label>
-          </div>
+          Choose Video File
         {/if}
-      </div>
+      </button>
     </div>
 
     <div class="controls">
@@ -161,7 +108,7 @@
       <button
         class="compress-button"
         on:click={compressVideo}
-        disabled={!selectedFile || isCompressing}
+        disabled={!selectedFilePath || isCompressing}
       >
         {#if isCompressing}
           <div class="spinner"></div>
@@ -178,7 +125,7 @@
   :global(body) {
     margin: 0;
     padding: 0;
-    background: linear-gradient(135deg, #0f172a 0%, #1e293b 100%);
+    background: linear-gradient(135deg, #1f1f1f 0%, #2d2d2d 100%);
     color: #e2e8f0;
     font-family:
       "Inter",
@@ -203,9 +150,9 @@
     position: absolute;
     top: 1rem;
     left: 1rem;
-    background: rgba(30, 41, 59, 0.8);
+    background: rgba(45, 45, 45, 0.8);
     backdrop-filter: blur(10px);
-    border: 1px solid #475569;
+    border: 1px solid #525252;
     border-radius: 0.5rem;
     padding: 0.5rem 1rem;
     font-size: 0.875rem;
@@ -226,7 +173,7 @@
   .title {
     font-size: 3rem;
     font-weight: 800;
-    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 50%, #d946ef 100%);
+    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 50%, #4a7c59 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -239,23 +186,23 @@
   }
 
   .drop-zone {
-    border: 2px dashed #475569;
+    border: 2px dashed #525252;
     border-radius: 1rem;
     padding: 3rem 2rem;
-    background: rgba(30, 41, 59, 0.5);
+    background: rgba(45, 45, 45, 0.5);
     backdrop-filter: blur(10px);
     transition: all 0.3s ease;
     cursor: pointer;
   }
 
   .drop-zone:hover {
-    border-color: #6366f1;
-    background: rgba(99, 102, 241, 0.1);
+    border-color: #2d5b3d;
+    background: rgba(45, 91, 61, 0.1);
   }
 
   .drop-zone.drag-over {
-    border-color: #8b5cf6;
-    background: rgba(139, 92, 246, 0.2);
+    border-color: #4a7c59;
+    background: rgba(74, 124, 89, 0.2);
     transform: scale(1.02);
   }
 
@@ -282,7 +229,7 @@
 
   .file-button {
     display: inline-block;
-    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
     color: white;
     padding: 0.75rem 1.5rem;
     border-radius: 0.5rem;
@@ -293,7 +240,7 @@
 
   .file-button:hover {
     transform: translateY(-1px);
-    box-shadow: 0 10px 25px rgba(99, 102, 241, 0.3);
+    box-shadow: 0 10px 25px rgba(30, 58, 50, 0.3);
   }
 
   .file-button input {
@@ -343,8 +290,8 @@
   }
 
   .resolution-select select {
-    background: rgba(30, 41, 59, 0.8);
-    border: 1px solid #475569;
+    background: rgba(45, 45, 45, 0.8);
+    border: 1px solid #525252;
     border-radius: 0.5rem;
     padding: 0.75rem 1rem;
     color: #e2e8f0;
@@ -355,12 +302,12 @@
 
   .resolution-select select:focus {
     outline: none;
-    border-color: #6366f1;
-    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+    border-color: #2d5b3d;
+    box-shadow: 0 0 0 3px rgba(45, 91, 61, 0.1);
   }
 
   .compress-button {
-    background: linear-gradient(135deg, #6366f1 0%, #8b5cf6 100%);
+    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
     color: white;
     border: none;
     padding: 1rem 2rem;
@@ -378,7 +325,7 @@
 
   .compress-button:hover:not(:disabled) {
     transform: translateY(-2px);
-    box-shadow: 0 15px 35px rgba(99, 102, 241, 0.4);
+    box-shadow: 0 15px 35px rgba(30, 58, 50, 0.4);
   }
 
   .compress-button:disabled {

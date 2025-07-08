@@ -1,5 +1,7 @@
 // Prevents additional console window on Windows in release, DO NOT REMOVE!!
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+use tauri::Emitter;
+use tauri::Manager;
 use tauri_plugin_shell::process::CommandEvent;
 use tauri_plugin_shell::ShellExt;
 
@@ -45,6 +47,7 @@ async fn ffmpeg_compress(
     inputPath: &str,
     outputPath: &str,
     resolution: &str,
+    quality: &str,
 ) -> Result<String, String> {
     println!("FFmpeg compress called!");
 
@@ -71,6 +74,7 @@ async fn ffmpeg_compress(
     // Adjust these args as needed — this compresses to the specified resolution using H.264
     let scale_filter = format!("scale=-2:{}", resolution_height);
     let args = [
+        "-y",
         "-i",
         inputPath,
         "-vf",
@@ -80,32 +84,52 @@ async fn ffmpeg_compress(
         "-preset",
         "fast", // Encoding speed/quality tradeoff
         "-crf",
-        "28", // Quality factor (lower = better quality)
+        quality, // Use user-selected quality (CRF)
         "-c:a",
         "aac", // Audio codec
         "-b:a",
         "128k", // Audio bitrate
+        "-progress",
+        "pipe:1",
         outputPath,
     ];
 
-    let output = sidecar.args(args).output().await;
+    let (mut rx, mut child) = sidecar.args(args).spawn().expect("Failed to spawn sidecar");
 
-    match output {
-        Ok(result) => {
-            if result.status.success() {
-                println!("Compression successful");
-                Ok(String::from("Compression completed successfully."))
-            } else {
-                let stderr = String::from_utf8_lossy(&result.stderr).into_owned();
-                println!("Compression failed: {}", stderr);
-                Err(stderr)
+    // Get the main window for emitting events
+    let window = app.get_webview_window("main").unwrap();
+
+    // Handle the events and wait for completion
+    while let Some(event) = rx.recv().await {
+        match event {
+            CommandEvent::Stdout(line_bytes) => {
+                let line = String::from_utf8_lossy(&line_bytes);
+                window
+                    .emit(
+                        "ffmpeg-progress",
+                        format!("FFmpeg progress: {}", line.trim()),
+                    )
+                    .unwrap();
             }
-        }
-        Err(e) => {
-            println!("Error running FFmpeg: {}", e);
-            Err(e.to_string())
+            CommandEvent::Stderr(line_bytes) => {
+                let line = String::from_utf8_lossy(&line_bytes);
+                window
+                    .emit("ffmpeg-stderr", format!("FFmpeg stderr: {}", line.trim()))
+                    .unwrap();
+            }
+            CommandEvent::Terminated(payload) => {
+                println!("FFmpeg process terminated with code: {:?}", payload.code);
+                if payload.code == Some(0) {
+                    return Ok(String::from("Compression completed successfully."));
+                } else {
+                    return Err(String::from("Compression failed"));
+                }
+            }
+            _ => {}
         }
     }
+
+    Ok(String::from("Compression completed successfully."))
 }
 
 fn main() {

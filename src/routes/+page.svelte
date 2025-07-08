@@ -8,9 +8,14 @@
   let selectedFilePath: string | null = null;
   let selectedFileName: string | null = null;
   let selectedResolution = "720p";
+  let selectedQuality = 28; // CRF value (lower = better quality)
   let isCompressing = false;
   let ffmpegVersion: string = "Loading...";
   let dragActive = false;
+  let compressionProgress = 0; // Progress percentage (0-100)
+  let currentTime = "00:00:00";
+  let totalDuration = "00:00:00";
+  let outputFileSize = "0 KB";
 
   // Toast notification state
   let toastMessage: string | null = null;
@@ -23,6 +28,22 @@
       toastMessage = null;
       toastTimeout = null;
     }, duration);
+  }
+
+  function timeToSeconds(timeString: string): number {
+    const parts = timeString.split(":");
+    const hours = parseInt(parts[0], 10);
+    const minutes = parseInt(parts[1], 10);
+    const seconds = parseInt(parts[2], 10);
+    return hours * 3600 + minutes * 60 + seconds;
+  }
+
+  function formatBytes(bytes: number): string {
+    if (bytes === 0) return "0 KB";
+    const k = 1024;
+    const sizes = ["B", "KB", "MB", "GB"];
+    const i = Math.floor(Math.log(bytes) / Math.log(k));
+    return parseFloat((bytes / Math.pow(k, i)).toFixed(1)) + " " + sizes[i];
   }
 
   const resolutions = [
@@ -46,6 +67,60 @@
 
   onMount(() => {
     getFfmpegVersion();
+
+    // Listen for FFmpeg progress events
+    const unlistenProgress = listen("ffmpeg-progress", (event) => {
+      const line = String(event.payload);
+
+      // Parse current time
+      const timeMatch = line.match(/out_time=(\d{2}:\d{2}:\d{2}\.\d+)/);
+      if (timeMatch) {
+        currentTime = timeMatch[1].split(".")[0]; // Remove microseconds
+      }
+
+      // Parse output file size
+      const sizeMatch = line.match(/total_size=(\d+)/);
+      if (sizeMatch) {
+        const bytes = parseInt(sizeMatch[1], 10);
+        outputFileSize = formatBytes(bytes);
+      }
+
+      // Check if compression is complete
+      if (line.includes("progress=end")) {
+        compressionProgress = 100;
+        setTimeout(() => {
+          compressionProgress = 0;
+          currentTime = "00:00:00";
+          outputFileSize = "0 KB";
+        }, 1000); // Reset after 1 second
+      }
+    });
+    const unlistenStderr = listen("ffmpeg-stderr", (event) => {
+      const line = String(event.payload);
+
+      // Try to extract duration from stderr (appears early in compression)
+      const durationMatch = line.match(/Duration: (\d{2}:\d{2}:\d{2}\.\d+)/);
+      if (durationMatch) {
+        totalDuration = durationMatch[1].split(".")[0]; // Remove microseconds
+      }
+
+      // Parse progress from stderr format: "time=00:00:44.33"
+      const timeMatch = line.match(/time=(\d{2}:\d{2}:\d{2}\.\d+)/);
+      if (timeMatch && totalDuration !== "00:00:00") {
+        const current = timeMatch[1].split(".")[0];
+        currentTime = current;
+
+        // Calculate percentage
+        const currentSeconds = timeToSeconds(current);
+        const totalSeconds = timeToSeconds(totalDuration);
+        if (totalSeconds > 0) {
+          compressionProgress = Math.min(
+            100,
+            Math.round((currentSeconds / totalSeconds) * 100)
+          );
+        }
+      }
+    });
 
     // Listen for drag events from Tauri so we get full disk paths
     const unlistenEnter = listen(TauriEvent.DRAG_ENTER, () => {
@@ -81,6 +156,8 @@
 
     return () => {
       // cleanup listeners
+      unlistenProgress.then((f) => f());
+      unlistenStderr.then((f) => f());
       unlistenEnter.then((f) => f());
       unlistenLeave.then((f) => f());
       unlistenDrop.then((f) => f());
@@ -123,16 +200,22 @@
     if (!outputPath || Array.isArray(outputPath)) return;
 
     isCompressing = true;
+    compressionProgress = 0;
+    currentTime = "00:00:00";
+    totalDuration = "00:00:00";
+    outputFileSize = "0 KB";
+
     try {
       await invoke("ffmpeg_compress", {
         inputPath: selectedFilePath,
         outputPath: outputPath,
         resolution: selectedResolution,
+        quality: String(selectedQuality),
       });
 
       // Show success toast
       const savedName = outputPath.split(/[/\\]/).pop() || outputPath;
-      showToast(`Saved successfully to ${savedName}`);
+      showToast(`Saved successfully to ${savedName} (${outputFileSize})`);
     } catch (error) {
       console.error("Compression failed:", error);
     } finally {
@@ -185,14 +268,39 @@
         </select>
       </div>
 
+      <div class="quality-select">
+        <label for="quality">Quality (CRF {selectedQuality})</label>
+        <input
+          id="quality"
+          type="range"
+          min="18"
+          max="30"
+          step="1"
+          bind:value={selectedQuality}
+        />
+        <div class="quality-scale">
+          <span>Better Quality</span>
+          <span>Smaller File</span>
+        </div>
+      </div>
+
       <button
         class="compress-button"
         on:click={compressVideo}
         disabled={!selectedFilePath || isCompressing}
       >
         {#if isCompressing}
-          <div class="spinner"></div>
-          Compressing...
+          <div class="progress-info">
+            <div class="progress-bar-container">
+              <div
+                class="progress-bar"
+                style="width: {compressionProgress}%"
+              ></div>
+            </div>
+            <div class="progress-text">
+              {compressionProgress}% • {outputFileSize}
+            </div>
+          </div>
         {:else}
           Compress Video
         {/if}
@@ -257,12 +365,13 @@
     text-align: center;
     max-height: calc(100vh - 4rem);
     box-sizing: border-box;
+    padding-bottom: 2rem;
   }
 
   .title {
     font-size: 3rem;
     font-weight: 800;
-    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 50%, #4a7c59 100%);
+    background: linear-gradient(135deg, #2f8079 0%, #3cc4a4 100%);
     -webkit-background-clip: text;
     -webkit-text-fill-color: transparent;
     background-clip: text;
@@ -285,13 +394,13 @@
   }
 
   .drop-zone:hover {
-    border-color: #2d5b3d;
-    background: rgba(45, 91, 61, 0.1);
+    border-color: #2f8079;
+    background: rgba(47, 128, 121, 0.1);
   }
 
   .drop-zone.drag-over {
-    border-color: #4a7c59;
-    background: rgba(74, 124, 89, 0.2);
+    border-color: #3cc4a4;
+    background: rgba(60, 196, 164, 0.2);
     transform: scale(1.02);
   }
 
@@ -379,19 +488,19 @@
 
   .resolution-select select:focus {
     outline: none;
-    border-color: #2d5b3d;
+    border-color: #2f8079;
     box-shadow:
-      0 0 0 3px rgba(45, 91, 61, 0.1),
+      0 0 0 3px rgba(47, 128, 121, 0.1),
       0 2px 8px rgba(0, 0, 0, 0.1);
   }
 
   .resolution-select select:hover {
-    border-color: #2d5b3d;
-    background: rgba(45, 91, 61, 0.1);
+    border-color: #2f8079;
+    background: rgba(47, 128, 121, 0.1);
   }
 
   .compress-button {
-    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
+    background: linear-gradient(135deg, #2f8079 0%, #3cc4a4 100%);
     color: white;
     border: none;
     padding: 1.125rem 2.5rem;
@@ -405,24 +514,24 @@
     gap: 0.75rem;
     min-width: 200px;
     justify-content: center;
-    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.2);
+    box-shadow: 0 4px 15px rgba(47, 128, 121, 0.2);
   }
 
   .compress-button:hover:not(:disabled) {
     transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(30, 58, 50, 0.3);
+    box-shadow: 0 8px 25px rgba(47, 128, 121, 0.3);
   }
 
   .compress-button:disabled {
     opacity: 0.6;
     cursor: not-allowed;
     transform: none;
-    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.1);
+    box-shadow: 0 4px 15px rgba(47, 128, 121, 0.1);
   }
 
   .file-button {
     display: inline-block;
-    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
+    background: linear-gradient(135deg, #2f8079 0%, #3cc4a4 100%);
     color: white;
     padding: 0.875rem 2rem;
     border-radius: 0.75rem;
@@ -431,31 +540,41 @@
     transition: all 0.2s ease;
     border: none;
     font-size: 1rem;
-    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.2);
+    box-shadow: 0 4px 15px rgba(47, 128, 121, 0.2);
     min-width: 180px;
   }
 
   .file-button:hover {
     transform: translateY(-2px);
-    box-shadow: 0 8px 25px rgba(30, 58, 50, 0.3);
+    box-shadow: 0 8px 25px rgba(47, 128, 121, 0.3);
   }
 
-  .spinner {
-    width: 20px;
-    height: 20px;
-    border: 2px solid rgba(255, 255, 255, 0.3);
-    border-top: 2px solid white;
-    border-radius: 50%;
-    animation: spin 1s linear infinite;
+  .progress-info {
+    display: flex;
+    flex-direction: column;
+    gap: 0.5rem;
+    min-width: 200px;
   }
 
-  @keyframes spin {
-    0% {
-      transform: rotate(0deg);
-    }
-    100% {
-      transform: rotate(360deg);
-    }
+  .progress-bar-container {
+    width: 100%;
+    height: 6px;
+    background: rgba(255, 255, 255, 0.2);
+    border-radius: 3px;
+    overflow: hidden;
+  }
+
+  .progress-bar {
+    height: 100%;
+    background: linear-gradient(90deg, #10b981 0%, #34d399 100%);
+    border-radius: 3px;
+    transition: width 0.3s ease;
+  }
+
+  .progress-text {
+    font-size: 0.875rem;
+    color: rgba(255, 255, 255, 0.9);
+    text-align: center;
   }
 
   @media (max-width: 640px) {
@@ -499,5 +618,30 @@
     font-size: 0.875rem;
     font-weight: 500;
     z-index: 1000;
+  }
+
+  .quality-select {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+    align-items: center;
+  }
+
+  .quality-select label {
+    font-weight: 600;
+    color: #cbd5e1;
+    font-size: 0.875rem;
+  }
+
+  .quality-select input[type="range"] {
+    width: 220px;
+  }
+
+  .quality-scale {
+    display: flex;
+    justify-content: space-between;
+    width: 220px;
+    font-size: 0.75rem;
+    color: #64748b;
   }
 </style>

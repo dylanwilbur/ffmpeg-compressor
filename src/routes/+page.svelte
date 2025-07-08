@@ -127,6 +127,7 @@
       await invoke("ffmpeg_compress", {
         inputPath: selectedFilePath,
         outputPath: outputPath,
+        resolution: selectedResolution,
       });
 
       // Show success toast
@@ -205,7 +206,7 @@
 </main>
 
 <style>
-  :global(body) {
+  :global(html, body) {
     margin: 0;
     padding: 0;
     background: linear-gradient(135deg, #1f1f1f 0%, #2d2d2d 100%);
@@ -217,16 +218,19 @@
       "Segoe UI",
       "Roboto",
       sans-serif;
-    min-height: 100vh;
+    height: 100vh;
+    overflow: hidden;
   }
 
   .container {
-    min-height: 100vh;
+    height: 100vh;
     display: flex;
     align-items: center;
     justify-content: center;
     padding: 2rem;
     position: relative;
+    overflow: hidden;
+    box-sizing: border-box;
   }
 
   .ffmpeg-version {
@@ -251,6 +255,8 @@
     max-width: 500px;
     width: 100%;
     text-align: center;
+    max-height: calc(100vh - 4rem);
+    box-sizing: border-box;
   }
 
   .title {
@@ -310,31 +316,12 @@
     margin: 1rem 0;
   }
 
-  .file-button {
-    display: inline-block;
-    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
-    color: white;
-    padding: 0.75rem 1.5rem;
-    border-radius: 0.5rem;
-    cursor: pointer;
-    font-weight: 600;
-    transition: all 0.2s ease;
-  }
-
-  .file-button:hover {
-    transform: translateY(-1px);
-    box-shadow: 0 10px 25px rgba(30, 58, 50, 0.3);
-  }
-
-  .file-button input {
-    display: none;
-  }
-
   .file-info {
     display: flex;
     flex-direction: column;
     align-items: center;
     gap: 0.5rem;
+    margin-bottom: 1.5rem;
   }
 
   .file-info svg {
@@ -345,6 +332,9 @@
     font-weight: 600;
     color: #e2e8f0;
     margin: 0;
+    text-align: center;
+    word-break: break-word;
+    max-width: 100%;
   }
 
   .file-size {
@@ -356,18 +346,19 @@
   .controls {
     display: flex;
     flex-direction: column;
-    gap: 1.5rem;
+    gap: 2rem;
     align-items: center;
   }
 
   .resolution-select {
     display: flex;
     flex-direction: column;
-    gap: 0.5rem;
+    gap: 0.75rem;
+    align-items: center;
   }
 
   .resolution-select label {
-    font-weight: 500;
+    font-weight: 600;
     color: #cbd5e1;
     font-size: 0.875rem;
   }
@@ -375,46 +366,78 @@
   .resolution-select select {
     background: rgba(45, 45, 45, 0.8);
     border: 1px solid #525252;
-    border-radius: 0.5rem;
-    padding: 0.75rem 1rem;
+    border-radius: 0.75rem;
+    padding: 0.875rem 1.25rem;
     color: #e2e8f0;
     font-size: 1rem;
-    min-width: 200px;
+    min-width: 220px;
     transition: all 0.2s ease;
+    cursor: pointer;
+    text-align: center;
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.1);
   }
 
   .resolution-select select:focus {
     outline: none;
     border-color: #2d5b3d;
-    box-shadow: 0 0 0 3px rgba(45, 91, 61, 0.1);
+    box-shadow:
+      0 0 0 3px rgba(45, 91, 61, 0.1),
+      0 2px 8px rgba(0, 0, 0, 0.1);
+  }
+
+  .resolution-select select:hover {
+    border-color: #2d5b3d;
+    background: rgba(45, 91, 61, 0.1);
   }
 
   .compress-button {
     background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
     color: white;
     border: none;
-    padding: 1rem 2rem;
+    padding: 1.125rem 2.5rem;
     border-radius: 0.75rem;
-    font-size: 1.1rem;
+    font-size: 1.125rem;
     font-weight: 600;
     cursor: pointer;
     transition: all 0.2s ease;
     display: flex;
     align-items: center;
-    gap: 0.5rem;
-    min-width: 180px;
+    gap: 0.75rem;
+    min-width: 200px;
     justify-content: center;
+    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.2);
   }
 
   .compress-button:hover:not(:disabled) {
     transform: translateY(-2px);
-    box-shadow: 0 15px 35px rgba(30, 58, 50, 0.4);
+    box-shadow: 0 8px 25px rgba(30, 58, 50, 0.3);
   }
 
   .compress-button:disabled {
     opacity: 0.6;
     cursor: not-allowed;
     transform: none;
+    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.1);
+  }
+
+  .file-button {
+    display: inline-block;
+    background: linear-gradient(135deg, #1e3a32 0%, #2d5b3d 100%);
+    color: white;
+    padding: 0.875rem 2rem;
+    border-radius: 0.75rem;
+    cursor: pointer;
+    font-weight: 600;
+    transition: all 0.2s ease;
+    border: none;
+    font-size: 1rem;
+    box-shadow: 0 4px 15px rgba(30, 58, 50, 0.2);
+    min-width: 180px;
+  }
+
+  .file-button:hover {
+    transform: translateY(-2px);
+    box-shadow: 0 8px 25px rgba(30, 58, 50, 0.3);
   }
 
   .spinner {
@@ -438,6 +461,10 @@
   @media (max-width: 640px) {
     .container {
       padding: 1rem;
+    }
+
+    .app-content {
+      max-height: calc(100vh - 2rem);
     }
 
     .ffmpeg-version {

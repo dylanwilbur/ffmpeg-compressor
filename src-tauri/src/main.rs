@@ -44,6 +44,7 @@ async fn ffmpeg_compress(
     app: tauri::AppHandle,
     inputPath: &str,
     outputPath: &str,
+    resolution: &str,
 ) -> Result<String, String> {
     println!("FFmpeg compress called!");
 
@@ -56,12 +57,24 @@ async fn ffmpeg_compress(
     let sidecar = sidecar_result.unwrap();
     println!("Sidecar created successfully");
 
-    // Adjust these args as needed — this compresses to 720p using H.264
+    // Extract numeric value from resolution (e.g., "720p" -> "720")
+    let resolution_number = resolution
+        .chars()
+        .filter(|c| c.is_ascii_digit())
+        .collect::<String>();
+    let resolution_height = if resolution_number.is_empty() {
+        "720"
+    } else {
+        &resolution_number
+    };
+
+    // Adjust these args as needed — this compresses to the specified resolution using H.264
+    let scale_filter = format!("scale=-2:{}", resolution_height);
     let args = [
         "-i",
         inputPath,
         "-vf",
-        "scale=-2:720", // Maintain aspect ratio
+        &scale_filter, // Maintain aspect ratio
         "-c:v",
         "libx264", // H.264 video codec
         "-preset",

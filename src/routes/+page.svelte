@@ -1,14 +1,29 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { onMount } from "svelte";
-  import { open } from "@tauri-apps/plugin-dialog";
-  import { join } from "@tauri-apps/api/path";
+  import { open, save } from "@tauri-apps/plugin-dialog";
+  import { fade } from "svelte/transition";
+  import { listen, TauriEvent } from "@tauri-apps/api/event";
 
   let selectedFilePath: string | null = null;
   let selectedFileName: string | null = null;
   let selectedResolution = "720p";
   let isCompressing = false;
   let ffmpegVersion: string = "Loading...";
+  let dragActive = false;
+
+  // Toast notification state
+  let toastMessage: string | null = null;
+  let toastTimeout: ReturnType<typeof setTimeout> | null = null;
+
+  function showToast(message: string, duration = 4000) {
+    toastMessage = message;
+    if (toastTimeout) clearTimeout(toastTimeout);
+    toastTimeout = setTimeout(() => {
+      toastMessage = null;
+      toastTimeout = null;
+    }, duration);
+  }
 
   const resolutions = [
     { value: "480p", label: "480p (SD)" },
@@ -25,12 +40,51 @@
       ffmpegVersion = String(version).split("\n")[0] || String(version);
     } catch (error) {
       console.error("Failed to get FFmpeg version:", error);
-      ffmpegVersion = error;
+      ffmpegVersion = String(error);
     }
   }
 
   onMount(() => {
     getFfmpegVersion();
+
+    // Listen for drag events from Tauri so we get full disk paths
+    const unlistenEnter = listen(TauriEvent.DRAG_ENTER, () => {
+      dragActive = true;
+    });
+    const unlistenLeave = listen(TauriEvent.DRAG_LEAVE, () => {
+      dragActive = false;
+    });
+    const unlistenDrop = listen<{
+      paths: string[];
+      position: { x: number; y: number };
+    }>(TauriEvent.DRAG_DROP, (event) => {
+      dragActive = false;
+      console.log("Drag drop event", event);
+
+      const files = event.payload.paths;
+      if (!Array.isArray(files) || files.length === 0) return;
+      console.log("Files", files);
+
+      const path = files[0];
+      const ext = path.split(".").pop()?.toLowerCase();
+      console.log("Ext", ext);
+      console.log("path", path);
+      if (ext && ["mov", "mp4", "mkv", "avi", "webm"].includes(ext)) {
+        console.log("happy path", path);
+        selectedFilePath = path;
+        selectedFileName = path.split(/[/\\]/).pop() || path;
+        showToast(`Selected ${selectedFileName}`);
+      } else {
+        showToast("Unsupported file type. Please drop a video file.");
+      }
+    });
+
+    return () => {
+      // cleanup listeners
+      unlistenEnter.then((f) => f());
+      unlistenLeave.then((f) => f());
+      unlistenDrop.then((f) => f());
+    };
   });
 
   async function chooseFile() {
@@ -51,24 +105,33 @@
   async function compressVideo() {
     if (!selectedFilePath) return;
 
-    // Prompt the user for an output directory using the native picker
-    const outputDir = await open({ directory: true, multiple: false });
-    if (!outputDir || Array.isArray(outputDir)) return;
+    // Show a "Save As" dialog so the user can choose the filename, extension and directory
+    const defaultFileName = (selectedFileName || "output").replace(
+      /\.[^/.]+$/,
+      "_compressed.mp4"
+    );
+
+    const outputPath = await save({
+      defaultPath: defaultFileName,
+      filters: [
+        { name: "MP4 Video", extensions: ["mp4"] },
+        { name: "Matroska", extensions: ["mkv"] },
+        { name: "QuickTime", extensions: ["mov"] },
+      ],
+    });
+
+    if (!outputPath || Array.isArray(outputPath)) return;
 
     isCompressing = true;
     try {
-      const outputFileName = (selectedFileName || "output").replace(
-        /\.[^/.]+$/,
-        "_compressed.mp4"
-      );
-      const outputPath = await join(outputDir, outputFileName);
-      console.log("Output path:", outputPath);
-      console.log("Selected file:", selectedFilePath);
-
       await invoke("ffmpeg_compress", {
         inputPath: selectedFilePath,
         outputPath: outputPath,
       });
+
+      // Show success toast
+      const savedName = outputPath.split(/[/\\]/).pop() || outputPath;
+      showToast(`Saved successfully to ${savedName}`);
     } catch (error) {
       console.error("Compression failed:", error);
     } finally {
@@ -86,13 +149,29 @@
     <h1 class="title">Compressasaurus</h1>
 
     <div class="upload-section">
-      <button class="file-button" on:click={chooseFile}>
+      <div
+        class="drop-zone {dragActive ? 'drag-over' : ''} {selectedFilePath
+          ? 'has-file'
+          : ''}"
+      >
         {#if selectedFileName}
-          {selectedFileName}
+          <div class="file-info">
+            <p class="file-name">{selectedFileName}</p>
+          </div>
         {:else}
-          Choose Video File
+          <div class="drop-prompt">
+            <p>Drag & Drop video here</p>
+            <p class="or-text">or</p>
+          </div>
         {/if}
-      </button>
+        <button class="file-button" on:click={chooseFile}>
+          {#if selectedFileName}
+            Change File
+          {:else}
+            Choose Video File
+          {/if}
+        </button>
+      </div>
     </div>
 
     <div class="controls">
@@ -119,6 +198,10 @@
       </button>
     </div>
   </div>
+
+  {#if toastMessage}
+    <div class="toast" transition:fade>{toastMessage}</div>
+  {/if}
 </main>
 
 <style>
@@ -372,5 +455,22 @@
     .drop-zone {
       padding: 2rem 1rem;
     }
+  }
+
+  /* Toast styles */
+  .toast {
+    position: fixed;
+    bottom: 2rem;
+    left: 50%;
+    transform: translateX(-50%);
+    background: rgba(45, 45, 45, 0.9);
+    backdrop-filter: blur(10px);
+    border: 1px solid #525252;
+    border-radius: 0.5rem;
+    padding: 0.75rem 1.5rem;
+    color: #e2e8f0;
+    font-size: 0.875rem;
+    font-weight: 500;
+    z-index: 1000;
   }
 </style>
